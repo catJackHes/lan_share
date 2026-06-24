@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>局域网文件共享</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; }
+        h1 { color: #2c3e50; }
+        .upload-form { margin: 20px 0; padding: 20px; background: #f8f9fa; border-radius: 8px; border: 1px solid #e9ecef; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #dee2e6; }
+        th { background-color: #e9ecef; font-weight: 600; }
+        a { color: #007bff; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .status-panel { display: flex; gap: 20px; margin: 10px 0; padding: 15px; background: #e3f2fd; border-radius: 8px; }
+        .status-item { flex: 1; }
+        .status-title { font-weight: 600; color: #1565c0; margin-bottom: 5px; }
+        .status-value { color: #263238; }
+        .ip-list { max-height: 150px; overflow-y: auto; }
+        .delete-btn { padding: 2px 6px; background: #dc3545; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px; }
+        .delete-btn:hover { background: #c82333; }
+        .refresh-btn { padding: 6px 12px; background: #17a2b8; color: white; border: none; border-radius: 4px; cursor: pointer; margin-left: 10px; }
+        .refresh-btn:hover { background: #138496; }
+    </style>
+</head>
+<body>
+    <h1>局域网文件共享</h1>
+    
+    <!-- 状态面板 -->
+    <div class="status-panel">
+        <div class="status-item">
+            <div class="status-title">当前并发连接数</div>
+            <div class="status-value" id="connectionInfo">${connection_info}</div>
+        </div>
+        <div class="status-item">
+            <div class="status-title">最大支持并发数</div>
+            <div class="status-value">${max_threads}</div>
+        </div>
+        <div class="status-item">
+            <div class="status-title">共享目录</div>
+            <div class="status-value" style="word-break: break-all;">${share_dir}</div>
+        </div>
+        <div class="status-item">
+            <button onclick="location.reload()" class="refresh-btn">刷新页面</button>
+        </div>
+    </div>
+    
+    <div class="status-panel">
+        <div class="status-item">
+            <div class="status-title">已连接客户端IP</div>
+            <div class="status-value ip-list" id="ipList">${ip_list}</div>
+        </div>
+    </div>
+
+    <!-- 文件上传表单 -->
+    <div class="upload-form">
+        <form id="uploadForm" method="post" enctype="multipart/form-data">
+            <input type="file" name="file" multiple style="padding: 5px;" onchange="checkFiles(this)">
+            <input type="hidden" name="overwrite" id="overwriteFlag" value="false">
+            <input type="submit" value="上传文件" style="padding: 6px 12px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer;">
+        </form>
+        
+        <!-- 文件冲突对话框 -->
+        <div id="fileConflictDialog" style="display: none; margin-top: 15px; padding: 15px; background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 6px;">
+            <p><strong>⚠️ 文件冲突提示</strong></p>
+            <p id="conflictMessage"></p>
+            <div style="margin-top: 10px;">
+                <button onclick="confirmOverwrite()" style="padding: 5px 10px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; margin-right: 10px;">覆盖文件</button>
+                <button onclick="cancelUpload()" style="padding: 5px 10px; background: #dc3545; color: white; border: none; border-radius: 4px; cursor: pointer;">取消上传</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 文件列表表格 -->
+    <table id="fileTable">
+        <thead>
+            <tr>
+                <th>名称</th>
+                <th>类型</th>
+                <th>大小</th>
+                <th>修改时间</th>
+                ${delete_header}
+            </tr>
+        </thead>
+        <tbody id="fileTableBody">
+            ${file_rows}
+        </tbody>
+    </table>
+
+    <script>
+        let conflictFiles = [];
+        
+        // 检查文件冲突
+        function checkFiles(input) {
+            const files = input.files;
+            const params = new URLSearchParams();
+            for (let i = 0; i < files.length; i++) {
+                params.append('check_files', files[i].name);
+            }
+            
+            fetch('/check-files', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+                },
+                body: params.toString()
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.conflicts && data.conflicts.length > 0) {
+                    conflictFiles = data.conflicts;
+                    document.getElementById('conflictMessage').innerHTML = 
+                        '以下文件已存在：<br>• ' + data.conflicts.join('<br>• ') + '<br><br>是否覆盖这些文件？';
+                    document.getElementById('fileConflictDialog').style.display = 'block';
+                } else {
+                    document.getElementById('fileConflictDialog').style.display = 'none';
+                }
+            })
+            .catch(error => {
+                console.error('检查文件冲突失败:', error);
+            });
+        }
+        
+        // 确认覆盖文件
+        function confirmOverwrite() {
+            document.getElementById('overwriteFlag').value = 'true';
+            document.getElementById('fileConflictDialog').style.display = 'none';
+            document.getElementById('uploadForm').submit();
+        }
+        
+        // 取消上传
+        function cancelUpload() {
+            document.getElementById('fileConflictDialog').style.display = 'none';
+            document.getElementById('uploadForm').reset();
+        }
+        
+        // 删除功能相关函数
+                function confirmDelete(filename) {
+                    if (confirm('确定要删除文件 "' + filename + '" 吗？\n\n此操作不可恢复！')) {
+                        deleteFile(filename);
+                    }
+                }
+                
+                function deleteFile(filename) {
+                    fetch('/delete/' + encodeURIComponent(filename), {
+                        method: 'DELETE'
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.success) {
+                            alert('文件 "' + filename + '" 删除成功！');
+                            location.reload(); // 刷新页面
+                        } else {
+                            alert('删除失败：' + data.message);
+                        }
+                    })
+                    .catch(error => {
+                        console.error('删除文件失败:', error);
+                        alert('删除文件时发生错误');
+                    });
+                }
+                
+        function refreshStatus() {
+            fetch('/api/status')
+                .then(response => {
+                    if (!response.ok) {
+                        return null;
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    if (!data) {
+                        return;
+                    }
+                    document.getElementById('connectionInfo').textContent = data.connection_info;
+                    document.getElementById('ipList').innerHTML = data.ip_list;
+                })
+                .catch(error => {
+                    console.error('刷新状态失败:', error);
+                });
+        }
+
+        refreshStatus();
+        setInterval(refreshStatus, 30000);
+    </script>
+</body>
+</html>

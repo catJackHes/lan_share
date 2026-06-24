@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>局域网文件共享</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #f5f5f5;
+    }
+    header {
+      background: #333;
+      color: #fff;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 18px;
+    }
+    .token-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .token-box input {
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid #aaa;
+      min-width: 140px;
+    }
+    .container {
+      padding: 16px;
+    }
+    .path-bar {
+      margin-bottom: 10px;
+      font-size: 14px;
+    }
+    .path-bar button {
+      margin-right: 8px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #fff;
+    }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #eee;
+      font-size: 14px;
+    }
+    th {
+      background: #fafafa;
+      text-align: left;
+    }
+    tr:hover {
+      background: #f0f8ff;
+    }
+    .name-cell {
+      cursor: pointer;
+      color: #0078d4;
+    }
+    .name-cell.folder::before {
+      content: "📁 ";
+    }
+    .name-cell.file::before {
+      content: "📄 ";
+    }
+    .upload-area {
+      margin-top: 12px;
+      background: #fff;
+      padding: 8px 10px;
+      border-radius: 4px;
+      border: 1px solid #e0e0e0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .upload-area input[type="file"] {
+      font-size: 13px;
+    }
+    .upload-area button {
+      padding: 4px 10px;
+      font-size: 13px;
+    }
+    .message {
+      margin-top: 8px;
+      font-size: 13px;
+      color: #d32f2f;
+    }
+    .size-col {
+      width: 120px;
+    }
+    .action-col {
+      width: 120px;
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>局域网文件共享</h1>
+  <div class="token-box">
+    {% if need_token %}
+      <span>访问口令：</span>
+      <input type="password" id="tokenInput" placeholder="请输入 token" />
+      <button onclick="saveToken()">保存</button>
+    {% else %}
+      <span>当前未设置访问口令</span>
+    {% endif %}
+  </div>
+</header>
+
+<div class="container">
+  <div class="path-bar">
+    <button onclick="goParent()">返回上级</button>
+    <strong>当前路径：</strong><span id="currentPath">/</span>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>名称</th>
+        <th class="size-col">大小</th>
+        <th class="action-col">操作</th>
+      </tr>
+    </thead>
+    <tbody id="fileTableBody">
+      <!-- JS 填充 -->
+    </tbody>
+  </table>
+
+  <div class="upload-area">
+    <span>上传文件到当前目录：</span>
+    <input type="file" id="fileInput" />
+    <button onclick="uploadFile()">上传</button>
+  </div>
+
+  <div class="message" id="messageBox"></div>
+</div>
+
+<script>
+  let currentPath = "";
+  let savedToken = localStorage.getItem("lan_share_token") || "";
+
+  const needToken = {{ need_token | tojson }};
+
+  window.addEventListener("load", () => {
+    if (needToken) {
+      const input = document.getElementById("tokenInput");
+      if (savedToken && input) {
+        input.value = savedToken;
+      }
+    }
+    loadDir("");
+  });
+
+  function setMessage(msg, isError = true) {
+    const box = document.getElementById("messageBox");
+    box.style.color = isError ? "#d32f2f" : "#2e7d32";
+    box.textContent = msg || "";
+  }
+
+  function saveToken() {
+    const input = document.getElementById("tokenInput");
+    if (!input) return;
+    savedToken = input.value.trim();
+    localStorage.setItem("lan_share_token", savedToken);
+    setMessage("已保存 token", false);
+    // 刷新一次列表，验证是否正确
+    loadDir(currentPath || "");
+  }
+
+  function formatSize(size) {
+    const n = Number(size);
+    if (isNaN(n)) return "";
+    if (n < 1024) return n + " B";
+    const kb = n / 1024;
+    if (kb < 1024) return kb.toFixed(1) + " KB";
+    const mb = kb / 1024;
+    if (mb < 1024) return mb.toFixed(1) + " MB";
+    const gb = mb / 1024;
+    return gb.toFixed(1) + " GB";
+  }
+
+  async function loadDir(path) {
+    setMessage("");
+    const params = new URLSearchParams();
+    params.set("path", path);
+    // token 放在 header 里
+    const headers = {};
+    if (needToken && savedToken) {
+      headers["X-Auth-Token"] = savedToken;
+    }
+
+    try {
+      const resp = await fetch(`/api/list?${params.toString()}`, {
+        headers
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        setMessage("加载目录失败：" + text);
+        return;
+      }
+      const data = await resp.json();
+      currentPath = data.current_path || "";
+      document.getElementById("currentPath").textContent = currentPath || "/";
+
+      const tbody = document.getElementById("fileTableBody");
+      tbody.innerHTML = "";
+
+      if (data.items.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 3;
+        td.textContent = "（空目录）";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const item of data.items) {
+        const tr = document.createElement("tr");
+
+        const nameTd = document.createElement("td");
+        nameTd.textContent = item.name;
+        nameTd.classList.add("name-cell");
+        if (item.is_dir) nameTd.classList.add("folder"); else nameTd.classList.add("file");
+        nameTd.onclick = () => {
+          if (item.is_dir) {
+            const newPath = currentPath ? `${currentPath}/${item.name}` : item.name;
+            loadDir(newPath);
+          }
+        };
+
+        const sizeTd = document.createElement("td");
+        sizeTd.classList.add("size-col");
+        sizeTd.textContent = item.is_dir ? "" : formatSize(item.size);
+
+        const actionTd = document.createElement("td");
+        actionTd.classList.add("action-col");
+        if (!item.is_dir) {
+          const btn = document.createElement("button");
+          btn.textContent = "下载";
+          btn.onclick = () => downloadFile(item.name);
+          actionTd.appendChild(btn);
+        }
+
+        tr.appendChild(nameTd);
+        tr.appendChild(sizeTd);
+        tr.appendChild(actionTd);
+        tbody.appendChild(tr);
+      }
+    } catch (e) {
+      console.error(e);
+      setMessage("加载目录异常：" + e.message);
+    }
+  }
+
+  function goParent() {
+    if (!currentPath) return; // 已在根目录
+    const parts = currentPath.split("/").filter(Boolean);
+    parts.pop();
+    const newPath = parts.join("/");
+    loadDir(newPath);
+  }
+
+  function downloadFile(name) {
+    const params = new URLSearchParams();
+    const path = currentPath ? `${currentPath}/${name}` : name;
+    params.set("path", path);
+    // 为了兼容直接 <a> 下载，这里把 token 放到 URL 参数中
+    if (needToken && savedToken) {
+      params.set("token", savedToken);
+    }
+    const url = `/api/download?${params.toString()}`;
+    // 新窗口/新标签下载
+    window.open(url, "_blank");
+  }
+
+  async function uploadFile() {
+    setMessage("");
+    const fileInput = document.getElementById("fileInput");
+    const file = fileInput.files[0];
+    if (!file) {
+      setMessage("请先选择一个文件");
+      return;
+    }
+
+    const params = new URLSearchParams();
+    params.set("path", currentPath || "");
+
+    const headers = {};
+    if (needToken && savedToken) {
+      headers["X-Auth-Token"] = savedToken;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const resp = await fetch(`/api/upload?${params.toString()}`, {
+        method: "POST",
+        headers,
+        body: formData
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        setMessage("上传失败：" + text);
+        return;
+      }
+      const data = await resp.json();
+      setMessage("上传成功：" + data.filename, false);
+      fileInput.value = "";
+      // 重新加载当前目录
+      loadDir(currentPath || "");
+    } catch (e) {
+      console.error(e);
+      setMessage("上传异常：" + e.message);
+    }
+  }
+</script>
+</body>
+</html>
